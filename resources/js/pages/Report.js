@@ -28,12 +28,14 @@ export default function Report() {
     const [students, setStudents] = useState([]);
     const [courses, setCourses] = useState([]);
     const [faculty, setFaculty] = useState([]);
+    const [enrollments, setEnrollments] = useState([]);
     const [filterCourse, setFilterCourse] = useState('');
 
     useEffect(() => {
-        setStudents(readJSON('angelo_students_v1'));
-        setCourses(readJSON('angelo_courses_v1'));
-        setFaculty(readJSON('angelo_faculty_v1'));
+    setStudents(readJSON('angelo_students_v1'));
+    setCourses(readJSON('angelo_courses_v1'));
+    setFaculty(readJSON('angelo_faculty_v1'));
+    setEnrollments(readJSON('angelo_enrollments_v1'));
 
         function onUpdate(e) {
             const key = e && (e.key || (e.detail && e.detail.key));
@@ -41,6 +43,7 @@ export default function Report() {
             if (key === 'angelo_students_v1') setStudents(readJSON('angelo_students_v1'));
             if (key === 'angelo_courses_v1') setCourses(readJSON('angelo_courses_v1'));
             if (key === 'angelo_faculty_v1') setFaculty(readJSON('angelo_faculty_v1'));
+            if (key === 'angelo_enrollments_v1') setEnrollments(readJSON('angelo_enrollments_v1'));
         }
 
         window.addEventListener('storage', onUpdate);
@@ -56,10 +59,20 @@ export default function Report() {
         // We don't have real grades in storage, so simulate using stored fields if available, otherwise random-ish stable values based on id
         const findCourse = id => courses.find(c => c.id === id) || null;
 
+        // build a student->course map from enrollments (many-to-many); pick first match for reports
+        const studentCourseMap = {};
+        (enrollments || []).forEach(e => {
+            if (!studentCourseMap[e.studentId]) studentCourseMap[e.studentId] = e.courseId;
+        });
+
         return students
-            .filter(s => !filterCourse || String(s.courseId || '') === String(filterCourse) || String((s.course || '').id || '') === String(filterCourse))
+            .filter(s => {
+                if (!filterCourse) return true;
+                const cid = s.courseId || (s.course && s.course.id) || studentCourseMap[s.id] || '';
+                return String(cid) === String(filterCourse);
+            })
             .map(s => {
-                const courseId = s.courseId || (s.course && s.course.id) || null;
+                const courseId = s.courseId || (s.course && s.course.id) || studentCourseMap[s.id] || null;
                 const course = findCourse(courseId) || { title: s.course || '—' };
 
                 // derive stable pseudo-metrics so reports look meaningful
@@ -83,7 +96,7 @@ export default function Report() {
                     attendance: `${attendance}%`,
                 };
             });
-    }, [students, courses, filterCourse]);
+    }, [students, courses, enrollments, filterCourse]);
 
     const stats = {
         students: students.length,

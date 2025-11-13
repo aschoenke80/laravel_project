@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 
 const STORAGE_KEY = 'angelo_courses_v1';
+const STUDENTS_KEY = 'angelo_students_v1';
+const ENROLL_KEY = 'angelo_enrollments_v1';
 
-const CourseCard = ({ course, onEdit, onDelete }) => {
+const CourseCard = ({ course, onEdit, onDelete, onStudents }) => {
     const { title, students, weeks, percent, status } = course;
     return (
         <div className="col-md-6 col-lg-4 mb-4">
@@ -27,7 +29,8 @@ const CourseCard = ({ course, onEdit, onDelete }) => {
                     </div>
 
                     <div className="mt-auto d-flex gap-2">
-                        <button className="btn btn-outline-secondary btn-sm flex-grow-1" onClick={() => onEdit(course)}>Manage</button>
+                        <button className="btn btn-outline-primary btn-sm" onClick={() => onEdit(course)}>Manage</button>
+                        <button className="btn btn-outline-secondary btn-sm flex-grow-1" onClick={() => onStudents && onStudents(course)}>Students</button>
                         <button className="btn btn-outline-danger btn-sm" onClick={() => onDelete(course.id)}>Delete</button>
                     </div>
                 </div>
@@ -35,6 +38,7 @@ const CourseCard = ({ course, onEdit, onDelete }) => {
         </div>
     );
 };
+
 
 function readStorage() {
     try {
@@ -60,8 +64,43 @@ function writeStorage(list) {
     }
 }
 
+function readEnrollments() {
+    try {
+        const raw = localStorage.getItem(ENROLL_KEY);
+        if (!raw) return [];
+        return JSON.parse(raw);
+    } catch (err) {
+        console.warn('readEnrollments', err);
+        return [];
+    }
+}
+
+function writeEnrollments(list) {
+    try {
+        localStorage.setItem(ENROLL_KEY, JSON.stringify(list));
+        try {
+            window.dispatchEvent(new CustomEvent('angelo:storage-updated', { detail: { key: ENROLL_KEY } }));
+        } catch (err) {}
+    } catch (err) {
+        console.warn('writeEnrollments', err);
+    }
+}
+
+function readStudentsRaw() {
+    try {
+        return JSON.parse(localStorage.getItem(STUDENTS_KEY) || '[]');
+    } catch (err) {
+        return [];
+    }
+}
+
 export default function Courses() {
     const [courses, setCourses] = useState([]);
+    const [enrollments, setEnrollments] = useState([]);
+    const [viewCourse, setViewCourse] = useState(null);
+    const [viewStudents, setViewStudents] = useState([]);
+    const [allStudents, setAllStudents] = useState([]);
+    const [selectedStudentId, setSelectedStudentId] = useState('');
     const [showForm, setShowForm] = useState(false);
     const [editing, setEditing] = useState(null); // course being edited or null
     const [saving, setSaving] = useState(false);
@@ -70,6 +109,9 @@ export default function Courses() {
     const [alert, setAlert] = useState(null);
 
     useEffect(() => {
+        // load all students for enroll UI
+        try { setAllStudents(readStudentsRaw()); } catch (err) { setAllStudents([]); }
+
         const list = readStorage();
         if (!list || !list.length) {
             const seed = [
@@ -80,10 +122,95 @@ export default function Courses() {
             ];
             writeStorage(seed);
             setCourses(seed);
+            // seed enrollments if students exist
+            try {
+                const studs = readStudentsRaw();
+                if (studs && studs.length) {
+                    const en = [];
+                    // assign first few students to courses round-robin
+                    studs.forEach((s, idx) => {
+                        const course = seed[idx % seed.length];
+                        en.push({ courseId: course.id, studentId: s.id });
+                    });
+                    writeEnrollments(en);
+                    setEnrollments(en);
+                }
+            } catch (err) {}
         } else {
             setCourses(list);
+            // load enrollments
+            try {
+                const en = readEnrollments();
+                setEnrollments(en);
+            } catch (err) {}
         }
     }, []);
+
+    function showStudents(course) {
+        const studs = readStudentsRaw();
+        const en = readEnrollments();
+        const matched = en.filter(e => e.courseId === course.id).map(e => studs.find(s => s.id === e.studentId)).filter(Boolean);
+        setViewCourse(course);
+        setViewStudents(matched);
+        // try to fetch from server if available
+        fetch(`/api/courses/${course.id}/students`).then(res => {
+            if (!res.ok) throw new Error('no api');
+            return res.json();
+        }).then(serverStudents => {
+            if (Array.isArray(serverStudents)) {
+                setViewStudents(serverStudents);
+            }
+        }).catch(() => {
+            // ignore, local view remains
+        });
+        // refresh allStudents and reset select
+        try { setAllStudents(readStudentsRaw()); } catch (err) { setAllStudents([]); }
+        setSelectedStudentId('');
+    }
+
+    function closeStudentsView() {
+        setViewCourse(null);
+        setViewStudents([]);
+    }
+
+    function removeStudentFromCourse(studentId, courseId) {
+        const en = readEnrollments().filter(e => !(e.courseId === courseId && e.studentId === studentId));
+        writeEnrollments(en);
+        setEnrollments(en);
+        // update courses students count if present
+        const updatedCourses = courses.map(c => c.id === courseId ? { ...c, students: Math.max(0, (c.students || 0) - 1) } : c);
+        writeStorage(updatedCourses);
+        setCourses(updatedCourses);
+        // update view
+        setViewStudents(vs => vs.filter(s => s.id !== studentId));
+
+        // best-effort server call
+        fetch(`/api/courses/${courseId}/students/${studentId}`, { method: 'DELETE' }).catch(() => {});
+    }
+
+    function addStudentToCourse(studentId, courseId) {
+        if (!studentId) return alert('Select a student to add');
+        const sid = Number(studentId);
+        const existing = readEnrollments().some(e => e.courseId === courseId && e.studentId === sid);
+        if (existing) return alert('Student already enrolled');
+        const en = [{ courseId, studentId: sid }, ...readEnrollments()];
+        writeEnrollments(en);
+        setEnrollments(en);
+
+        // increment course count
+        const updatedCourses = courses.map(c => c.id === courseId ? { ...c, students: (Number(c.students) || 0) + 1 } : c);
+        writeStorage(updatedCourses);
+        setCourses(updatedCourses);
+
+        // update viewStudents to include the new student
+        const studs = readStudentsRaw();
+        const added = studs.find(s => s.id === sid);
+        if (added) setViewStudents(vs => [added, ...vs]);
+        setSelectedStudentId('');
+
+        // best-effort server call to attach
+        fetch(`/api/courses/${courseId}/students`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ student_id: sid }) }).catch(() => {});
+    }
 
     function validate() {
         const e = {};
@@ -258,9 +385,55 @@ export default function Courses() {
 
             <div className="row">
                 {courses.map(c => (
-                    <CourseCard key={c.id} course={c} onEdit={openEdit} onDelete={handleDelete} />
+                    <CourseCard key={c.id} course={c} onEdit={openEdit} onDelete={handleDelete} onStudents={showStudents} />
                 ))}
             </div>
+
+            {/* Students view modal */}
+            {viewCourse && (
+                <div className="position-fixed top-0 start-0 w-100 h-100 d-flex align-items-center justify-content-center" style={{ background: 'rgba(0,0,0,0.4)', zIndex: 2000 }} onClick={closeStudentsView}>
+                    <div className="card p-3" style={{ width: 720 }} onClick={e => e.stopPropagation()}>
+                        <div className="d-flex justify-content-between align-items-center mb-2">
+                            <div>
+                                <h5 className="mb-0">Students in "{viewCourse.title}"</h5>
+                                <div className="small text-muted">Enrolled students ({viewStudents.length})</div>
+                            </div>
+                            <div>
+                                <button className="btn btn-secondary btn-sm" onClick={closeStudentsView}>Close</button>
+                            </div>
+                        </div>
+
+                        {/* enroll controls */}
+                        <div className="d-flex gap-2 align-items-center mb-2">
+                            <select className="form-select form-select-sm" style={{ minWidth: 320 }} value={selectedStudentId} onChange={e => setSelectedStudentId(e.target.value)}>
+                                <option value="">Select student to enroll</option>
+                                {allStudents && allStudents.length > 0 && allStudents
+                                    .filter(s => !enrollments.some(en => en.courseId === viewCourse.id && en.studentId === s.id))
+                                    .map(s => (
+                                        <option key={s.id} value={s.id}>{s.name} {s.idNumber ? `(${s.idNumber})` : ''}</option>
+                                    ))}
+                            </select>
+                            <button className="btn btn-dark btn-sm" onClick={() => addStudentToCourse(selectedStudentId, viewCourse.id)}>Add</button>
+                            <button className="btn btn-outline-secondary btn-sm" onClick={() => { window.location.href = '/students'; }}>Create</button>
+                        </div>
+
+                        <div className="list-group mt-2">
+                            {viewStudents.length === 0 && <div className="text-muted small p-3">No students enrolled in this course.</div>}
+                            {viewStudents.map(s => (
+                                <div key={s.id} className="list-group-item d-flex justify-content-between align-items-center">
+                                    <div>
+                                        <strong>{s.name} <small className="text-muted">({s.idNumber})</small></strong>
+                                        <div className="small text-muted">{s.major}</div>
+                                    </div>
+                                    <div>
+                                        <button className="btn btn-sm btn-outline-danger" onClick={() => removeStudentFromCourse(s.id, viewCourse.id)}>Remove</button>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }

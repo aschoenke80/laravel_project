@@ -13,26 +13,41 @@ const StatCard = ({ label, value }) => (
 
 const BarChart = ({ labels, values }) => {
     // Darker bar chart using SVG - easier to read on white background
-    const max = Math.max(...values, 1);
+    // Use a fixed maximum corresponding to the max students allowed in a course
+    const MAX_STUDENTS = 30;
+    const max = MAX_STUDENTS;
     const width = 600;
     const height = 220;
     const gap = 22;
     const barWidth = Math.floor((width - 60 - gap * (values.length - 1)) / values.length);
+    // ticks for left axis (0..max). Use smaller step so labels are clearer up to 30.
+    const ticks = [0, 5, 10, 15, 20, 25, 30];
 
     return (
         <svg width="100%" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="xMidYMid meet">
-            {/* background grid lines */}
-            {[0, .25, .5, .75, 1].map((t, i) => (
-                <line key={i} x1={30} x2={width - 10} y1={20 + (1 - t) * (height - 60)} y2={20 + (1 - t) * (height - 60)} stroke="#f1f3f5" strokeWidth="1" />
-            ))}
+            {/* left axis labels and grid lines */}
+            {ticks.map((t, i) => {
+                const y = 20 + (1 - t / max) * (height - 60);
+                return (
+                    <g key={i}>
+                        <line x1={30} x2={width - 10} y1={y} y2={y} stroke="#f1f3f5" strokeWidth="1" />
+                        <text x={18} y={y + 4} fontSize="11" fill="#9aa0a6" textAnchor="end">{t}</text>
+                    </g>
+                );
+            })}
 
-            {values.map((v, i) => {
-                const barHeight = (v / max) * (height - 80);
+            {values.map((vRaw, i) => {
+                const v = Number(vRaw) || 0;
+                // Clamp value to the visual maximum so the chart always scales 0..50
+                const barHeight = Math.max((Math.min(v, max) / max) * (height - 80), v > 0 ? 6 : 0);
                 const x = 30 + i * (barWidth + gap);
                 const y = height - barHeight - 30;
                 return (
                     <g key={i}>
                         <rect x={x} y={y} width={barWidth} height={barHeight} fill="#111" rx="3" />
+                        {/* numeric value above bar */}
+                        <text x={x + barWidth / 2} y={y - 6} fontSize="11" fill="#333" textAnchor="middle">{v}</text>
+                        {/* rotated label */}
                         <text x={x + barWidth / 2} y={height - 8} fontSize="11" fill="#666" textAnchor="middle" transform={`rotate(-40 ${x + barWidth / 2} ${height - 8})`}>{labels[i]}</text>
                     </g>
                 );
@@ -115,9 +130,17 @@ export default function Dashboard() {
     const [studentsList, setStudentsList] = useState([]);
     const [coursesList, setCoursesList] = useState([]);
     const [facultyList, setFacultyList] = useState([]);
+    const [enrollmentsList, setEnrollmentsList] = useState([]);
     // Derived data (prefer stored lists; fall back to mocks)
     const barLabels = coursesList.length ? coursesList.map(c => c.title || `Course ${c.id || ''}`) : ['React Basics', 'JavaScript', 'Web Dev', 'Database', 'Python'];
-    const barValues = coursesList.length ? coursesList.map(c => Number(c.students || 0)) : [45, 35, 55, 30, 40];
+    // compute values from enrollments (authoritative) falling back to course.students or mocks
+    const barValues = coursesList.length ? coursesList.map(c => {
+        try {
+            const cnt = enrollmentsList.filter(e => Number(e.courseId) === Number(c.id)).length;
+            if (cnt > 0) return cnt;
+        } catch (err) {}
+        return Number(c.students || 0);
+    }) : [45, 35, 55, 30, 40];
 
     const pieItems = facultyList.length ? (() => {
         const map = {};
@@ -135,7 +158,7 @@ export default function Dashboard() {
         { label: 'Mathematics', value: 8, color: '#66bb6a' },
     ];
 
-    const courses = coursesList.length ? coursesList.map(c => ({ title: c.title || 'Untitled', students: Number(c.students || 0), percent: Number(c.percent || 0) })) : [
+    const courses = coursesList.length ? coursesList.map(c => ({ title: c.title || 'Untitled', students: (enrollmentsList.filter(e => Number(e.courseId) === Number(c.id)).length || Number(c.students || 0)), percent: Number(c.percent || 0) })) : [
         { title: 'Introduction to React', students: 45, percent: 75 },
         { title: 'Advanced JavaScript', students: 38, percent: 60 },
         { title: 'Web Development', students: 52, percent: 85 },
@@ -160,7 +183,8 @@ export default function Dashboard() {
         setFacultyCount(readCountFromStorage('angelo_faculty_v1'));
         try { setStudentsList(JSON.parse(localStorage.getItem('angelo_students_v1') || '[]')); } catch (err) { setStudentsList([]); }
         try { setCoursesList(JSON.parse(localStorage.getItem('angelo_courses_v1') || '[]')); } catch (err) { setCoursesList([]); }
-        try { setFacultyList(JSON.parse(localStorage.getItem('angelo_faculty_v1') || '[]')); } catch (err) { setFacultyList([]); }
+    try { setFacultyList(JSON.parse(localStorage.getItem('angelo_faculty_v1') || '[]')); } catch (err) { setFacultyList([]); }
+    try { setEnrollmentsList(JSON.parse(localStorage.getItem('angelo_enrollments_v1') || '[]')); } catch (err) { setEnrollmentsList([]); }
 
         // handler for storage events (other tabs)
         function onStorage(e) {
@@ -172,6 +196,9 @@ export default function Dashboard() {
             if (e.key === 'angelo_courses_v1') {
                 setCourseCount(readCountFromStorage('angelo_courses_v1'));
                 try { setCoursesList(JSON.parse(e.newValue || '[]')); } catch (err) { setCoursesList([]); }
+            }
+            if (e.key === 'angelo_enrollments_v1') {
+                try { setEnrollmentsList(JSON.parse(e.newValue || '[]')); } catch (err) { setEnrollmentsList([]); }
             }
             if (e.key === 'angelo_faculty_v1') {
                 setFacultyCount(readCountFromStorage('angelo_faculty_v1'));
@@ -190,6 +217,9 @@ export default function Dashboard() {
             if (key === 'angelo_courses_v1') {
                 setCourseCount(readCountFromStorage('angelo_courses_v1'));
                 try { setCoursesList(JSON.parse(localStorage.getItem('angelo_courses_v1') || '[]')); } catch (err) { setCoursesList([]); }
+            }
+            if (key === 'angelo_enrollments_v1') {
+                try { setEnrollmentsList(JSON.parse(localStorage.getItem('angelo_enrollments_v1') || '[]')); } catch (err) { setEnrollmentsList([]); }
             }
             if (key === 'angelo_faculty_v1') {
                 setFacultyCount(readCountFromStorage('angelo_faculty_v1'));
